@@ -1,18 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const Movie = require('../models/Movie');
+const Review = require('../models/Review');
+const { getCollaborativeRecommendations } = require('../utils/recommendationEngine');
+const auth = require('../middleware/authMiddleware');
 
 /**
  * Content-Based Filtering Algorithm (Backend Version)
  */
 
 const WEIGHTS = {
-  genre: 0.30,
-  language: 0.15,
-  rating: 0.15,
-  director: 0.10,
-  cast: 0.10,
-  releaseYear: 0.10,
+  genre: 0.25,
+  language: 0.10,
+  rating: 0.05,
+  director: 0.15,
+  cast: 0.30,
+  releaseYear: 0.05,
   description: 0.10,
 };
 
@@ -86,9 +89,17 @@ function ratingSimilarity(movie1, movie2) {
 
 function castSimilarity(movie1, movie2) {
   if (!movie1.cast || !movie2.cast) return 0;
-  const cast1 = movie1.cast.split(',').map(s => s.trim());
-  const cast2 = movie2.cast.split(',').map(s => s.trim());
-  return jaccardSimilarity(cast1, cast2);
+  
+  const cast1 = movie1.cast.split(',').map(s => s.trim().toLowerCase());
+  const cast2 = movie2.cast.split(',').map(s => s.trim().toLowerCase());
+  
+  const set1 = new Set(cast1);
+  const set2 = new Set(cast2);
+  
+  const intersection = new Set([...set1].filter(x => set2.has(x)));
+  
+  // Use overlap coefficient instead of Jaccard for cast
+  return intersection.size / Math.min(set1.size, set2.size);
 }
 
 function calculateSimilarity(targetMovie, candidateMovie) {
@@ -132,7 +143,7 @@ function getRecommendationReason(scores) {
   if (scores.director > 0.9) reasons.push('same director');
   if (scores.year > 0.7) reasons.push('from same era');
   if (scores.rating > 0.7) reasons.push('similar rating');
-  if (scores.cast > 0.3) reasons.push('shared cast');
+  if (scores.cast > 0.1) reasons.push('shared cast');
   if (scores.description > 0.3) reasons.push('similar story');
   
   if (reasons.length === 0) return 'Similar characteristics';
@@ -229,6 +240,69 @@ router.get('/similar/:movieId', async (req, res) => {
     res.json(recommendations);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+});
+
+/**
+ * @route   GET /api/recommendations/user/collaborative
+ * @desc    Get user-based collaborative filtering recommendations
+ * @access  Private
+ */
+router.get('/user/collaborative', auth, async (req, res) => {
+  try {
+    const userId = req.user.id; // From auth middleware
+
+    // 1. Fetch all reviews with ratings
+    const allReviews = await Review.find().select('user movie rating');
+    
+    if (allReviews.length === 0) {
+      return res.json({
+        recommendations: [],
+        message: 'Not enough data for collaborative filtering'
+      });
+    }
+
+    // 2. Get recommendations using our engine
+    const recommendedMovieData = getCollaborativeRecommendations(userId, allReviews);
+
+    if (recommendedMovieData.length === 0) {
+      return res.json({
+        recommendations: [],
+        message: 'No recommendations found. Try rating more movies!'
+      });
+    }
+
+    // 3. Fetch full movie details for the recommended IDs
+    const movieIds = recommendedMovieData.slice(0, 6).map(item => item.movieId);
+    const recommendedMovies = await Movie.find({ _id: { $in: movieIds } });
+
+    // 4. Format the response
+    const formattedRecommendations = recommendedMovieData
+      .slice(0, 6)
+      .map(rec => {
+        const movie = recommendedMovies.find(m => m._id.toString() === rec.movieId);
+        if (!movie) return null;
+        
+        return {
+          _id: movie._id,
+          title: movie.title,
+          genre: movie.genre,
+          rating: movie.rating,
+          imageUrl: movie.imageUrl,
+          score: rec.score.toFixed(2),
+          reason: `Recommended based on similar users' preferences`
+        };
+      })
+      .filter(item => item !== null);
+
+    res.json({
+      recommendations: formattedRecommendations,
+      algorithm: 'user-based-collaborative-filtering'
+    });
+
+  } catch (error) {
+    console.error('Collaborative filtering error:', error);
+    res.status(500).json({ message: 'Error generating recommendations' });
   }
 });
 

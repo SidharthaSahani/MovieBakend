@@ -13,8 +13,14 @@ const reviewSchema = new mongoose.Schema({
   },
   comment: {
     type: String,
-    required: true,
+    required: false,
     trim: true,
+  },
+  rating: {
+    type: Number,
+    required: true,
+    min: 1,
+    max: 5,
   },
   createdAt: {
     type: Date,
